@@ -117,6 +117,29 @@
             <div id="status-log" class="text-sm font-medium text-gray-800 text-center"></div>
         </div>
 
+        <!-- Fallback Section (Muncul jika ada data N/A) -->
+        <div id="fallback-section" class="hidden glass-panel rounded-3xl p-6 md:p-8 mb-6 border-amber-200/50 bg-amber-50/20 animate-fade-in-up">
+            <div class="flex flex-col md:flex-row items-center justify-between gap-6">
+                <div class="flex-1">
+                    <h3 class="text-xl font-bold text-amber-800 flex items-center gap-2 mb-2">
+                        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>
+                        Terdapat Data Tidak Ditemukan (N/A)
+                    </h3>
+                    <p class="text-sm text-amber-700">Unggah file referensi tambahan. Sistem akan mencocokkan ulang data N/A khusus berdasarkan <b>Nomor Peti Kemas</b> saja.</p>
+                </div>
+                <div class="flex-1 w-full">
+                    <input type="file" id="file-fallback" accept=".xlsx, .csv" 
+                        class="glass-input block w-full text-sm text-amber-800 rounded-xl cursor-pointer
+                        file:mr-4 file:py-2 file:px-4 file:border-0 file:text-sm file:font-semibold
+                        file:bg-amber-500 file:text-white hover:file:bg-amber-600 file:cursor-pointer transition-all mb-3">
+                    <button id="btn-fallback" onclick="processFallback()" 
+                        class="w-full bg-amber-500 hover:bg-amber-600 text-white font-bold py-2 px-4 rounded-xl shadow transform hover:-translate-y-0.5 transition-all">
+                        Lengkapi Data N/A
+                    </button>
+                </div>
+            </div>
+        </div>
+
         <!-- Preview Section -->
         <div id="preview-section" class="hidden glass-panel rounded-3xl p-6 md:p-8 animate-fade-in-up">
             <div class="flex flex-col md:flex-row justify-between items-center mb-6 gap-4">
@@ -159,6 +182,7 @@
         // Variabel global untuk menyimpan data hasil akhir agar bisa diunduh
         let finalProcessedDataAoA = null;
         let originalCustomSheetName = "Sheet1";
+        let globalHeaderIndex = -1; // Menyimpan index baris header
 
         function readFileAsArrayBuffer(file) {
             return new Promise((resolve, reject) => {
@@ -238,6 +262,8 @@
                     throw new Error("Format CUSTOM DATA tidak valid. Kolom 'Nomor_Peti_Kemas' dan 'No_BC_11' tidak ditemukan.");
                 }
 
+                globalHeaderIndex = headerIndex; // Simpan ke global untuk kebutuhan fallback
+
                 let foundCount = 0;
                 let notFoundCount = 0;
                 let previewHTML = '';
@@ -304,6 +330,13 @@
 
                 showStatus(`✅ Proses Selesai! <b>${foundCount}</b> Data berhasil dipasangkan, <b>${notFoundCount}</b> Data tidak ditemukan.`);
 
+                // Tampilkan form fallback tambahan jika ada data yang N/A
+                if (notFoundCount > 0) {
+                    document.getElementById('fallback-section').classList.remove('hidden');
+                } else {
+                    document.getElementById('fallback-section').classList.add('hidden');
+                }
+
             } catch (error) {
                 console.error(error);
                 showStatus(`❌ Error: ${error.message}`, true);
@@ -339,6 +372,111 @@
                     btn.disabled = false;
                 }
             }, 100); // Slight delay agar UI button sempat berubah
+        }
+
+        // Fungsi untuk memproses data tambahan (Fallback)
+        async function processFallback() {
+            const fileFallback = document.getElementById('file-fallback').files[0];
+            const btn = document.getElementById('btn-fallback');
+
+            if (!fileFallback) {
+                alert('Mohon unggah file tambahan terlebih dahulu!');
+                return;
+            }
+
+            if (!finalProcessedDataAoA || globalHeaderIndex === -1) {
+                alert('Data utama belum diproses!');
+                return;
+            }
+
+            try {
+                btn.disabled = true;
+                btn.innerHTML = `Memproses...`;
+                showStatus('⏳ Sedang membaca dan memetakan file tambahan...');
+
+                // 1. Baca File Fallback
+                const fallbackBuffer = await readFileAsArrayBuffer(fileFallback);
+                const fallbackWb = XLSX.read(fallbackBuffer, { type: 'array' });
+                const fallbackWs = fallbackWb.Sheets[fallbackWb.SheetNames[0]];
+                const fallbackData = XLSX.utils.sheet_to_json(fallbackWs, { raw: false, defval: "" });
+
+                // 2. Hashing (KHUSUS NOMOR PETI KEMAS)
+                const mapFallback = new Map();
+                fallbackData.forEach(row => {
+                    const contNo = String(row['CONT_NO'] || '').trim().toUpperCase();
+                    if (contNo) {
+                        mapFallback.set(contNo, row);
+                    }
+                });
+
+                let newlyFoundCount = 0;
+                let stillNotFoundCount = 0;
+                let previewHTML = '';
+                let previewRowCount = 0;
+
+                // 3. Update Data N/A di finalProcessedDataAoA
+                for (let i = globalHeaderIndex + 2; i < finalProcessedDataAoA.length; i++) {
+                    const row = finalProcessedDataAoA[i];
+                    if (!row || row.length === 0) continue; 
+                    
+                    const petiKemas = String(row[0] || '').trim().toUpperCase();
+                    const noBc11 = String(row[1] || '').trim().toUpperCase();
+
+                    if (!petiKemas && !noBc11) continue;
+
+                    // Jika data ini sebelumnya N/A, coba cari di fallback map (Hanya pakai Peti Kemas)
+                    if (row[2] === 'N/A') {
+                        const matchData = mapFallback.get(petiKemas); 
+                        
+                        if (matchData) {
+                            row[2] = matchData['RESPONSE_NO'] || 'N/A';
+                            row[3] = matchData['RESPONSE_DATE'] || 'N/A';
+                            row[4] = matchData['RESPONSE_TYPE'] || 'N/A';
+                            row[5] = matchData['CG_OUT'] || 'N/A';
+                            row[6] = matchData['TPSONLINE_RESPONSE'] || 'N/A';
+                            newlyFoundCount++;
+                        } else {
+                            stillNotFoundCount++;
+                        }
+                    }
+
+                    // Build ulang Preview Row (Max 100 baris)
+                    if (previewRowCount < 100) {
+                        const isFound = row[2] !== 'N/A';
+                        const styleClass = isFound ? 'bg-green-50/40 text-green-800' : 'bg-red-50/40 text-red-500';
+                        previewHTML += `
+                            <tr class="hover:bg-white/60 transition-colors border-b border-white/20">
+                                <td class="px-4 py-2">${previewRowCount + 1}</td>
+                                <td class="px-4 py-2 font-medium">${petiKemas}</td>
+                                <td class="px-4 py-2">${noBc11}</td>
+                                <td class="px-4 py-2 border-l border-white/50 ${styleClass}">${row[2]}</td>
+                                <td class="px-4 py-2 ${styleClass}">${row[3]}</td>
+                                <td class="px-4 py-2 ${styleClass}">${row[4]}</td>
+                                <td class="px-4 py-2 ${styleClass}">${row[5]}</td>
+                                <td class="px-4 py-2 ${styleClass} max-w-xs truncate" title="${row[6]}">${row[6]}</td>
+                            </tr>
+                        `;
+                        previewRowCount++;
+                    }
+                }
+
+                // 4. Update UI Preview
+                document.getElementById('preview-body').innerHTML = previewHTML;
+                
+                showStatus(`✅ Update Selesai! <b>${newlyFoundCount}</b> Data berhasil dilengkapi dari file tambahan. Tersisa <b>${stillNotFoundCount}</b> Data N/A.`);
+                
+                // Sembunyikan panel jika semua data N/A sudah terisi
+                if (stillNotFoundCount === 0) {
+                    document.getElementById('fallback-section').classList.add('hidden');
+                }
+
+            } catch (error) {
+                console.error(error);
+                showStatus(`❌ Error Fallback: ${error.message}`, true);
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = "Lengkapi Data N/A";
+            }
         }
     </script>
 
